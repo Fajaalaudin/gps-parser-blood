@@ -1,0 +1,5 @@
+Package {
+    name: "gps_parser_blood"
+    version: "0.1.0"
+    entry: "gps_parser_blood.main"
+}

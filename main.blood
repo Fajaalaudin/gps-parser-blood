@@ -1,0 +1,212 @@
+namespace gps_parser_blood
+
+// Parser data GPS dummy, ditulis dengan bahasa Blood.
+// Format satu baris: lat,lon,kecepatan_kmh,satelit,status
+// Contoh: -7.1507,111.8817,42.5,9,online
+// Kecepatan dan satelit boleh kosong (artinya alat tidak mengirimnya),
+// misalnya: -7.1507,111.8817,,,offline
+// Status yang dikenal: online, offline, restart.
+// Data di project ini dummy semua, bukan data alat sungguhan.
+
+@derive(Eq, Show)
+pub enum Status {
+    Online
+    Offline
+    Restart
+}
+
+@derive(Show)
+pub struct Fix {
+    lat: f64
+    lon: f64
+    speed_kmh: Option<f64>
+    sats: Option<u64>
+    status: Status
+}
+
+@derive(Eq, Show)
+pub enum ParseError {
+    Empty
+    WrongFieldCount
+    BadNumber
+    BadStatus
+    OutOfRange
+}
+
+fn parse_f64_field(text: str) -> f64 fails { ParseError } {
+    try {
+        std.num.parse_f64(text.trim())?
+    } catch {
+        std.Malformed { .. } => fail .BadNumber
+    }
+}
+
+fn parse_optional_f64(text: str) -> Option<f64> fails { ParseError } {
+    let t = text.trim()
+    if t.is_empty() {
+        .None
+    } else {
+        .Some(parse_f64_field(t)?)
+    }
+}
+
+fn parse_optional_u64(text: str) -> Option<u64> fails { ParseError } {
+    let t = text.trim()
+    if t.is_empty() {
+        .None
+    } else {
+        try {
+            .Some(std.num.parse_u64(t)?)
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail .BadNumber
+        }
+    }
+}
+
+fn parse_status(text: str) -> Status fails { ParseError } {
+    match text.trim() {
+        "online" => .Online
+        "offline" => .Offline
+        "restart" => .Restart
+        _ => fail .BadStatus
+    }
+}
+
+pub fn parse_fix(line: str) -> Fix fails { ParseError } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        fail .Empty
+    }
+    let fields = trimmed.split(",")
+    if fields.len() != 5 {
+        fail .WrongFieldCount
+    }
+    let lat = parse_f64_field(fields[0])?
+    let lon = parse_f64_field(fields[1])?
+    if lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 {
+        fail .OutOfRange
+    }
+    Fix {
+        lat: lat,
+        lon: lon,
+        speed_kmh: parse_optional_f64(fields[2])?,
+        sats: parse_optional_u64(fields[3])?,
+        status: parse_status(fields[4])?,
+    }
+}
+
+pub fn describe(fix: Fix) -> str {
+    let speed = match fix.speed_kmh {
+        .Some(v) => "$v km/jam"
+        .None => "kecepatan tidak diketahui"
+    }
+    let sats = match fix.sats {
+        .Some(n) => "$n satelit"
+        .None => "satelit tidak diketahui"
+    }
+    let status = match fix.status {
+        .Online => "online"
+        .Offline => "offline"
+        .Restart => "restart"
+    }
+    "lat ${fix.lat}, lon ${fix.lon}, $speed, $sats, status $status"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let lines = [
+        "-7.1507,111.8817,42.5,9,online",
+        "-7.1507,111.8817,,,offline",
+        "data rusak",
+        "",
+    ]
+    for line in lines {
+        let text = try {
+            describe(parse_fix(line)?)
+        } catch {
+            ParseError.Empty => "baris kosong, dilewati"
+            ParseError.WrongFieldCount => "jumlah kolom salah: \"$line\""
+            ParseError.BadNumber => "angka tidak valid: \"$line\""
+            ParseError.BadStatus => "status tidak dikenal: \"$line\""
+            ParseError.OutOfRange => "koordinat di luar jangkauan: \"$line\""
+        }
+        std.sys.Stdio.write_out("$text\n")?
+    }
+}
+
+test "parse baris lengkap" {
+    let fix = parse_fix("-7.1507,111.8817,42.5,9,online")?
+    assert fix.lat == -7.1507
+    assert fix.lon == 111.8817
+    assert fix.speed_kmh == .Some(42.5)
+    assert fix.sats == .Some(9)
+    assert fix.status == .Online
+}
+
+test "kecepatan dan satelit boleh kosong" {
+    let fix = parse_fix("-7.1507,111.8817,,,offline")?
+    assert fix.speed_kmh.is_none()
+    assert fix.sats.is_none()
+    assert fix.status == .Offline
+}
+
+test "baris kosong ditolak" {
+    let result = try {
+        let _ = parse_fix("   ")?
+        "lolos"
+    } catch {
+        ParseError.Empty => "kosong"
+        _ => "error lain"
+    }
+    assert result == "kosong"
+}
+
+test "jumlah kolom salah ditolak" {
+    let result = try {
+        let _ = parse_fix("-7.1507,111.8817")?
+        "lolos"
+    } catch {
+        ParseError.WrongFieldCount => "kolom salah"
+        _ => "error lain"
+    }
+    assert result == "kolom salah"
+}
+
+test "angka rusak ditolak" {
+    let result = try {
+        let _ = parse_fix("abc,111.8817,42.5,9,online")?
+        "lolos"
+    } catch {
+        ParseError.BadNumber => "angka rusak"
+        _ => "error lain"
+    }
+    assert result == "angka rusak"
+}
+
+test "status tidak dikenal ditolak" {
+    let result = try {
+        let _ = parse_fix("-7.1507,111.8817,42.5,9,terbang")?
+        "lolos"
+    } catch {
+        ParseError.BadStatus => "status salah"
+        _ => "error lain"
+    }
+    assert result == "status salah"
+}
+
+test "koordinat di luar jangkauan ditolak" {
+    let result = try {
+        let _ = parse_fix("-97.1507,111.8817,42.5,9,online")?
+        "lolos"
+    } catch {
+        ParseError.OutOfRange => "di luar jangkauan"
+        _ => "error lain"
+    }
+    assert result == "di luar jangkauan"
+}
+
+test "describe menampilkan data yang ada" {
+    let fix = parse_fix("-7.1507,111.8817,,,restart")?
+    let text = describe(fix)
+    assert text.contains("kecepatan tidak diketahui")
+    assert text.contains("status restart")
+}
